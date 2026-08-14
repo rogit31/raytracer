@@ -12,9 +12,7 @@ const infinity: f32 = std.math.inf(f32);
 const pi: f32 = std.math.pi;
 const image_width: i16 = 1080;
 const image_height: i16 = 720;
-const randPtr : usize = undefined;
-const randFn = std.Random.Ascon.init(100000000);
-const rand : std.Random = std.Random.init(randPtr, randFn);  
+var rand: std.Random = undefined;
 
 // Structs
 const Ray = struct {
@@ -34,8 +32,8 @@ const Camera = struct {
     pixel00_loc: Vec3 = @Vector(3, f32){ 0, 0, 0 },
     pixel_delta_u: Vec3,
     pixel_delta_v: Vec3,
-    samples_per_pixel : usize = 10,
-    pixel_samples_scale : f32,
+    samples_per_pixel: usize = 10,
+    pixel_samples_scale: f32,
 
     // ray color determines what color to assign to the pixel buffer, based on the ray that has been shot at that pixel's location
     // We call hit to determine whether or not an object has been hit
@@ -86,14 +84,14 @@ const Camera = struct {
             // for each pixel in our buffer and viewport width,
             // we shoot out a ray from the camera and call pixel color on it
             for (frameBuffer, 0..) |*row, y| {
-                for (row, 0..) |_, x| { //resume here,
-                    var pixel_color : Vec4 = @as(Vec4, @splat(0));
+                for (row, 0..) |_, x| {
+                    var pixel_color: Vec4 = @as(Vec4, @splat(0));
 
-                    for(0.. @as(usize, camera.samples_per_pixel)) |_| {
-                        var r : Ray = camera.getRay(@as(f32, @floatFromInt(x)), @as(f32, @floatFromInt(y)));
+                    for (0..@as(usize, camera.samples_per_pixel)) |_| {
+                        var r: Ray = camera.getRay(@as(f32, @floatFromInt(x)), @as(f32, @floatFromInt(y)));
                         pixel_color += camera.rayColor(&r, world);
                     }
-                    
+
                     row[x][0] = pixel_color[0] * camera.pixel_samples_scale;
                     row[x][1] = pixel_color[1] * camera.pixel_samples_scale;
                     row[x][2] = pixel_color[2] * camera.pixel_samples_scale;
@@ -130,20 +128,18 @@ const Camera = struct {
         camera.pixel00_loc = viewport_upper_left + @as(Vec3, @splat(0.5)) * (camera.pixel_delta_u + camera.pixel_delta_v);
     }
 
-    pub fn getRay(camera: *Camera, i : f32, j : f32) Ray {
-        const offset : Vec3 = sampleSquare();
-        const pixel_sample = camera.pixel00_loc
-            + (@as(Vec3, @splat(i + offset[0])) * camera.pixel_delta_u)
-            + (@as(Vec3, @splat(j + offset[1])) * camera.pixel_delta_v);
+    pub fn getRay(camera: *Camera, i: f32, j: f32) Ray {
+        const offset: Vec3 = sampleSquare();
+        const pixel_sample = camera.pixel00_loc + (@as(Vec3, @splat(i + offset[0])) * camera.pixel_delta_u) + (@as(Vec3, @splat(j + offset[1])) * camera.pixel_delta_v);
         const ray_origin = camera.center;
         const ray_direction = pixel_sample - ray_origin;
-        const ray : Ray = .{ .origin = ray_origin, .direction = ray_direction };
+        const ray: Ray = .{ .origin = ray_origin, .direction = ray_direction };
         return ray;
     }
 
     pub fn sampleSquare() Vec3 {
-        return @Vector(3, f32){std.Random.float(rand, f32) - 0.5, std.Random.float(rand, f32) + 0.5, 0};
-    }   
+        return @Vector(3, f32){ std.Random.float(rand, f32) - 0.5, std.Random.float(rand, f32) + 0.5, 0 };
+    }
 };
 
 const Interval = struct {
@@ -241,14 +237,13 @@ pub fn hit(r: *const Ray, ray_t: *Interval, rec: *HitRecord, world: std.ArrayLis
 
 const Triangle = struct {};
 //const rand = std.Random.init();
-
 // Utility functions
 pub fn randomDouble() f32 {
-    return std.Random.float(); //I thought this would take random and a type?
+    return std.Random.float(rand, f32); //I thought this would take random and a type?
 }
 
-pub fn randomDoubleInRange(min :f32, max : f32) f32 {
-    return min + (max-min) * randomDouble();
+pub fn randomDoubleInRange(min: f32, max: f32) f32 {
+    return min + (max - min) * randomDouble();
 }
 
 pub fn vectorLength(v: Vec3) f32 {
@@ -282,6 +277,10 @@ pub fn main(init: std.process.Init) !void {
     // Resolution and framebuffer based on that, initialized to 0
     const resolutionH: i32 = 720;
     const resolutionW: i32 = 1080;
+
+    // Initialize random
+    const ioSrc = std.Random.IoSource{ .io = init.io };
+    rand = std.Random.IoSource.interface(&ioSrc);
 
     const allocator = std.heap.page_allocator;
 
