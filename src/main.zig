@@ -39,14 +39,15 @@ const Camera = struct {
     // We call hit to determine whether or not an object has been hit
     pub fn rayColor(camera: *Camera, r: *Ray, world: std.ArrayList(Hittable)) Vec4 {
         //Discard camera pointer, only used to satisfy syntactic zig sugar
-        _ = camera;
         var rec: HitRecord = .{ .frontFace = false, .normal = @as(Vec3, @splat(0)), .p = @as(Vec3, @splat(0)), .t = 0.0 };
 
         var interval: Interval = .{ .min = 0, .max = infinity };
 
         //if we hit something, return a colour value equal to gray * normal (which is initialized at 0?) + white(no alpha)
         if (hit(r, &interval, &rec, world)) {
-            return @Vector(4, f32){ 0.5, 0.5, 0.5, 1 } * (@Vector(4, f32){ rec.normal[0], rec.normal[1], rec.normal[2], 1.0 } + @Vector(4, f32){ 1.0, 1.0, 1.0, 0 });
+            const direction : Vec3 = randomVectorOnHemisphere(rec.normal);
+            var ray : Ray = .{.origin = rec.p, .direction = direction };
+            return @Vector(4, f32){ 0.5, 0.5, 0.5, 1 } * camera.rayColor(&ray, world);
         }
 
         //if we don't, return the direction the ray is pointing to * a fully white vector + the direction the ray is pointing at * blue ?
@@ -264,6 +265,33 @@ pub fn lengthSquared(v: Vec3) f32 {
 
 pub fn degreesToRadians(degrees: f32) f32 {
     return degrees * pi / 180.0;
+}
+
+pub fn randomVector() Vec3 {
+    return @Vector(3, f32){randomDouble(), randomDouble(), randomDouble()};
+}
+
+pub fn randomVectorInRange(min : f32, max : f32) Vec3 {
+    return @Vector(3, f32){randomDoubleInRange(min, max), randomDoubleInRange(min, max), randomDoubleInRange(min, max)};
+}
+
+pub fn randomUnitVector() Vec3 {
+    while(true){
+        const p = randomVectorInRange(0, 1);
+        const lensq = lengthSquared(p);
+        if( 1e-160 < lensq and lensq <= 1){
+            return p / @as(Vec3, @splat(std.math.sqrt(lensq)));
+        }
+    }
+}
+
+pub fn randomVectorOnHemisphere(normal : Vec3) Vec3 {
+    const vector = randomUnitVector();
+    if(dotProduct(vector, normal) > 0.0){
+        return vector;
+    } else {
+        return -vector;
+    }
 }
 
 pub fn main(init: std.process.Init) !void {
