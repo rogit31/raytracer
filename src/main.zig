@@ -13,6 +13,8 @@ const pi: f32 = std.math.pi;
 const image_width: i16 = 1080;
 const image_height: i16 = 720;
 var rand: std.Random = undefined;
+const stack_size: usize = 8000000000;
+var kill_switch: bool = false;
 
 // Structs
 const Ray = struct {
@@ -34,10 +36,15 @@ const Camera = struct {
     pixel_delta_v: Vec3,
     samples_per_pixel: usize = 10,
     pixel_samples_scale: f32,
+    max_depth: u8 = 10,
 
     // ray color determines what color to assign to the pixel buffer, based on the ray that has been shot at that pixel's location
     // We call hit to determine whether or not an object has been hit
-    pub fn rayColor(camera: *Camera, r: *Ray, world: std.ArrayList(Hittable)) Vec4 {
+    pub fn rayColor(camera: *Camera, r: *Ray, depth: u8, world: std.ArrayList(Hittable)) Vec4 {
+
+        // Exceeded maximum depth
+        if (depth <= 0) return @as(Vec4, @splat(0));
+
         //Discard camera pointer, only used to satisfy syntactic zig sugar
         var rec: HitRecord = .{ .frontFace = false, .normal = @as(Vec3, @splat(0)), .p = @as(Vec3, @splat(0)), .t = 0.0 };
 
@@ -45,9 +52,9 @@ const Camera = struct {
 
         //if we hit something, return a colour value equal to gray * normal (which is initialized at 0?) + white(no alpha)
         if (hit(r, &interval, &rec, world)) {
-            const direction : Vec3 = randomVectorOnHemisphere(rec.normal);
-            var ray : Ray = .{.origin = rec.p, .direction = direction };
-            return @Vector(4, f32){ 0.5, 0.5, 0.5, 1 } * camera.rayColor(&ray, world);
+            const direction: Vec3 = randomVectorOnHemisphere(rec.normal);
+            var ray: Ray = .{ .origin = rec.p, .direction = direction };
+            return @Vector(4, f32){ 0.5, 0.5, 0.5, 1 } * camera.rayColor(&ray, depth - 1, world);
         }
 
         //if we don't, return the direction the ray is pointing to * a fully white vector + the direction the ray is pointing at * blue ?
@@ -63,7 +70,11 @@ const Camera = struct {
 
         //main render loop
         var end: i64 = 0;
-        while (true) {
+        var event: c.SDL_Event = undefined;
+
+        outer: while (true) {
+            //if (@atomicLoad(bool, &kill_switch, @import("std").builtin.AtomicOrder.unordered)) break;
+
             const start = timeInMs(init);
             if (end != 0) {
                 const deltaTime = start - end;
@@ -72,12 +83,6 @@ const Camera = struct {
                     const sleepDuration = 1000.0 / 60.0 - @as(f32, @floatFromInt(deltaTime));
                     try std.Io.sleep(init.io, std.Io.Duration.fromMilliseconds(@intFromFloat(sleepDuration)), .real);
                 }
-            }
-            var event: c.SDL_Event = undefined;
-            _ = c.SDL_PollEvent(&event);
-
-            if (event.type == c.SDL_EVENT_QUIT) {
-                break;
             }
 
             _ = c.SDL_RenderClear(renderer);
@@ -89,8 +94,12 @@ const Camera = struct {
                     var pixel_color: Vec4 = @as(Vec4, @splat(0));
 
                     for (0..@as(usize, camera.samples_per_pixel)) |_| {
+                        _ = c.SDL_PollEvent(&event);
+                        if (event.type == c.SDL_EVENT_QUIT) {
+                            break :outer;
+                        }
                         var r: Ray = camera.getRay(@as(f32, @floatFromInt(x)), @as(f32, @floatFromInt(y)));
-                        pixel_color += camera.rayColor(&r, world);
+                        pixel_color += camera.rayColor(&r, camera.max_depth, world);
                     }
 
                     row[x][0] = pixel_color[0] * camera.pixel_samples_scale;
@@ -268,26 +277,26 @@ pub fn degreesToRadians(degrees: f32) f32 {
 }
 
 pub fn randomVector() Vec3 {
-    return @Vector(3, f32){randomDouble(), randomDouble(), randomDouble()};
+    return @Vector(3, f32){ randomDouble(), randomDouble(), randomDouble() };
 }
 
-pub fn randomVectorInRange(min : f32, max : f32) Vec3 {
-    return @Vector(3, f32){randomDoubleInRange(min, max), randomDoubleInRange(min, max), randomDoubleInRange(min, max)};
+pub fn randomVectorInRange(min: f32, max: f32) Vec3 {
+    return @Vector(3, f32){ randomDoubleInRange(min, max), randomDoubleInRange(min, max), randomDoubleInRange(min, max) };
 }
 
 pub fn randomUnitVector() Vec3 {
-    while(true){
+    while (true) {
         const p = randomVectorInRange(0, 1);
         const lensq = lengthSquared(p);
-        if( 1e-160 < lensq and lensq <= 1){
+        if (1e-160 < lensq and lensq <= 1) {
             return p / @as(Vec3, @splat(std.math.sqrt(lensq)));
         }
     }
 }
 
-pub fn randomVectorOnHemisphere(normal : Vec3) Vec3 {
+pub fn randomVectorOnHemisphere(normal: Vec3) Vec3 {
     const vector = randomUnitVector();
-    if(dotProduct(vector, normal) > 0.0){
+    if (dotProduct(vector, normal) > 0.0) {
         return vector;
     } else {
         return -vector;
@@ -345,12 +354,27 @@ pub fn main(init: std.process.Init) !void {
 
     var cam: Camera = .{ .aspect_ratio = 16.0 / 9.0, .center = @as(Vec3, @splat(0)), .pixel00_loc = @as(Vec3, @splat(0)), .pixel_delta_u = @as(Vec3, @splat(0)), .pixel_delta_v = @as(Vec3, @splat(0)), .pixel_samples_scale = 0 };
 
+    //const config: std.Thread.SpawnConfig = .{ .stack_size = stack_size };
+    //const pollingThread = try std.Thread.spawn(config, pollForEndProgram, .{});
+
     try cam.render(world, init, renderer, frameBuffer, bufferToPass, texture);
+    //pollingThread.join();
 
     c.SDL_DestroyRenderer(renderer);
     c.SDL_DestroyTexture(texture);
     c.SDL_DestroyWindow(window);
     c.SDL_Quit();
+}
+
+pub fn pollForEndProgram() void {
+    var event: c.SDL_Event = undefined;
+    while (true) {
+        _ = c.SDL_PollEvent(&event);
+        if (event.type == c.SDL_EVENT_QUIT) {
+            @atomicStore(bool, &kill_switch, true, @import("std").builtin.AtomicOrder.unordered);
+            break;
+        }
+    }
 }
 
 pub fn remap(v: f32, x: f32, y: f32, a: f32, b: f32) f32 {
