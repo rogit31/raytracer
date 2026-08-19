@@ -45,16 +45,34 @@ const Camera = struct {
         // Exceeded maximum depth
         if (depth <= 0) return @as(Vec4, @splat(0));
 
-        //Discard camera pointer, only used to satisfy syntactic zig sugar
-        var rec: HitRecord = .{ .frontFace = false, .normal = @as(Vec3, @splat(0)), .p = @as(Vec3, @splat(0)), .t = 0.0 };
+        var rec: HitRecord = .{ .frontFace = false, .normal = @as(Vec3, @splat(0)), .p = @as(Vec3, @splat(0)), .t = 0.0, .material = undefined };
 
-        var interval: Interval = .{ .min = 0, .max = infinity };
+        var interval: Interval = .{ .min = 0.001, .max = infinity };
 
         //if we hit something, return a colour value equal to gray * normal (which is initialized at 0?) + white(no alpha)
         if (hit(r, &interval, &rec, world)) {
-            const direction: Vec3 = randomVectorOnHemisphere(rec.normal);
-            var ray: Ray = .{ .origin = rec.p, .direction = direction };
-            return @Vector(4, f32){ 0.5, 0.5, 0.5, 1 } * camera.rayColor(&ray, depth - 1, world);
+            var scattered: Ray = undefined;
+            var attenuation: Vec4 = undefined;
+
+            switch (rec.material) {
+                .lambertian => |lambertian| {
+                    if (lambertian.scatter(&rec, &attenuation, &scattered))
+                        return attenuation * rayColor(camera, &scattered, depth - 1, world);
+                    return @as(Vec4, @splat(0));
+                },
+
+                .metal => |metal| {
+                    if (metal.scatter(r, &rec, &attenuation, &scattered))
+                        return attenuation * rayColor(camera, &scattered, depth - 1, world);
+                    return @as(Vec4, @splat(0));
+                },
+
+                .dielectric => |dielectric| {
+                    if (dielectric.scatter(r, &rec, &attenuation, &scattered))
+                        return rayColor(camera, &scattered, depth - 1, world);
+                    return @as(Vec4, @splat(0));
+                },
+            }
         }
 
         //if we don't, return the direction the ray is pointing to * a fully white vector + the direction the ray is pointing at * blue ?
@@ -74,7 +92,7 @@ const Camera = struct {
 
         outer: while (true) {
             //if (@atomicLoad(bool, &kill_switch, @import("std").builtin.AtomicOrder.unordered)) break;
-
+            std.debug.print("Starting to render frame...\n", .{});
             const start = timeInMs(init);
             if (end != 0) {
                 const deltaTime = start - end;
@@ -102,10 +120,10 @@ const Camera = struct {
                         pixel_color += camera.rayColor(&r, camera.max_depth, world);
                     }
 
-                    row[x][0] = pixel_color[0] * camera.pixel_samples_scale;
-                    row[x][1] = pixel_color[1] * camera.pixel_samples_scale;
-                    row[x][2] = pixel_color[2] * camera.pixel_samples_scale;
-                    row[x][3] = pixel_color[3] * camera.pixel_samples_scale;
+                    row[x][0] = linearToGamma(pixel_color[0] * camera.pixel_samples_scale);
+                    row[x][1] = linearToGamma(pixel_color[1] * camera.pixel_samples_scale);
+                    row[x][2] = linearToGamma(pixel_color[2] * camera.pixel_samples_scale);
+                    row[x][3] = linearToGamma(pixel_color[3] * camera.pixel_samples_scale);
                 }
             }
 
@@ -115,6 +133,7 @@ const Camera = struct {
             _ = c.SDL_RenderPresent(renderer);
 
             end = timeInMs(init);
+            std.debug.print("Finished rendering frame in {d} seconds\n", .{@divTrunc(end - start, 1000)});
         }
     }
 
@@ -172,6 +191,7 @@ const Interval = struct {
 const HitRecord = struct {
     p: Vec3,
     normal: Vec3,
+    material: Material,
     t: f32,
     frontFace: bool,
 
@@ -183,9 +203,73 @@ const HitRecord = struct {
 
 const Hittable = union(enum) { sphere: Sphere, triangle: Triangle };
 
+const Material = union(enum) { lambertian: Lambertian, metal: Metal, dielectric: Dielectric };
+
+const Lambertian = struct {
+    albedo: Vec3,
+
+    pub fn scatter(lambertian: *const Lambertian, hit_record: *const HitRecord, attenuation: *Vec4, scattered: *Ray) bool {
+        var scatter_direction = hit_record.normal + randomUnitVector();
+
+        if (nearZero(scatter_direction)) scatter_direction = hit_record.normal;
+
+        scattered.origin = hit_record.p;
+        scattered.direction = scatter_direction;
+        attenuation[0] = lambertian.albedo[0];
+        attenuation[1] = lambertian.albedo[1];
+        attenuation[2] = lambertian.albedo[2];
+        attenuation[3] = 1;
+        return true;
+    }
+};
+
+const Metal = struct {
+    albedo: Vec3,
+    fuzz: f32 = 1,
+
+    pub fn scatter(metal: *const Metal, r_in: *const Ray, hit_record: *const HitRecord, attenuation: *Vec4, scattered: *Ray) bool {
+        var reflected = reflect(r_in.direction, hit_record.normal);
+        reflected = unitVector(reflected) + (@as(Vec3, @splat(metal.fuzz)) * randomUnitVector());
+        scattered.origin = hit_record.p;
+        scattered.direction = reflected;
+        attenuation[0] = metal.albedo[0];
+        attenuation[1] = metal.albedo[1];
+        attenuation[2] = metal.albedo[2];
+        attenuation[3] = 1;
+        return dotProduct(scattered.direction, hit_record.normal) > 0;
+    }
+};
+
+const Dielectric = struct {
+    refraction_index: f32,
+
+    pub fn scatter(dielectric: *const Dielectric, r_in: *const Ray, hit_record: *const HitRecord, attenuation: *Vec4, scattered: *Ray) bool {
+        attenuation[1] = 1;
+        attenuation[2] = 1;
+        attenuation[3] = 1;
+        const ri: f32 = if (hit_record.frontFace) (1.0 / dielectric.refraction_index) else dielectric.refraction_index;
+        const unit_direction: Vec3 = unitVector(r_in.direction);
+
+        const cos_theta: f32 = if (dotProduct(-unit_direction, hit_record.normal) < 1.0) (dotProduct(-unit_direction, hit_record.normal)) else 1.0;
+        const sin_theta: f32 = std.math.sqrt(1.0 - cos_theta * cos_theta);
+        const cannot_refract: bool = ri * sin_theta > 1.0;
+        var direction: Vec3 = undefined;
+
+        if (cannot_refract or reflectance(cos_theta, ri) > randomDouble())
+            direction = reflect(unit_direction, hit_record.normal)
+        else
+            direction = refract(unit_direction, hit_record.normal, ri);
+
+        scattered.origin = hit_record.p;
+        scattered.direction = direction;
+        return true;
+    }
+};
+
 const Sphere = struct {
     center: Vec3,
     radius: f32,
+    material: Material,
 
     pub fn hit(s: *const Sphere, r: *const Ray, ray_t: *Interval, hitRecord: *HitRecord) bool {
         const oc: Vec3 = s.center - r.origin;
@@ -212,7 +296,8 @@ const Sphere = struct {
         hitRecord.p = r.at(hitRecord.t);
         const outwardNormal: Vec3 = (hitRecord.p - s.center) / @as(Vec3, @splat(s.radius));
         hitRecord.setFaceNormal(r, outwardNormal);
-        hitRecord.normal = (hitRecord.p - s.center) / @as(Vec3, @splat(s.radius));
+        hitRecord.material = s.material;
+        //hitRecord.normal = (hitRecord.p - s.center) / @as(Vec3, @splat(s.radius));
         return true;
     }
 };
@@ -303,6 +388,37 @@ pub fn randomVectorOnHemisphere(normal: Vec3) Vec3 {
     }
 }
 
+pub fn linearToGamma(linear_component: f32) f32 {
+    if (linear_component > 0) {
+        return std.math.sqrt(linear_component);
+    }
+    return 0;
+}
+
+pub fn nearZero(v: Vec3) bool {
+    const s = 1e-8;
+    return std.math.approxEqAbs(f32, v[0], 0, s) and
+        std.math.approxEqAbs(f32, v[1], 0, s) and
+        std.math.approxEqAbs(f32, v[2], 0, s);
+}
+
+pub fn reflect(v: Vec3, n: Vec3) Vec3 {
+    return v - @as(Vec3, @splat(2)) * @as(Vec3, @splat(dotProduct(v, n))) * n;
+}
+
+pub fn refract(v: Vec3, n: Vec3, etai_over_etat: f32) Vec3 {
+    const cos_theta: f32 = if (dotProduct(-v, n) < 1) dotProduct(-v, n) else 1;
+    const r_out_perp: Vec3 = @as(Vec3, @splat(etai_over_etat)) * (v + @as(Vec3, @splat(cos_theta)) * n);
+    const r_out_parallel = @as(Vec3, @splat(-std.math.sqrt(@abs(1.0 - dotProduct(r_out_perp, r_out_perp))))) * n;
+    return r_out_perp + r_out_parallel;
+}
+
+pub fn reflectance(cosine: f32, refraction_index: f32) f32 {
+    var r0: f32 = (1 - refraction_index) / (1 + refraction_index);
+    r0 = r0 * r0;
+    return r0 + (1 - r0) * std.math.pow(f32, (1 - cosine), 5);
+}
+
 pub fn main(init: std.process.Init) !void {
 
     //if SDL failed to initialize return early
@@ -334,10 +450,23 @@ pub fn main(init: std.process.Init) !void {
 
     var world: std.ArrayList(Hittable) = .empty;
     defer world.deinit(allocator);
-    const sphere1: Hittable = .{ .sphere = .{ .center = @Vector(3, f32){ 0, 0, -1 }, .radius = 0.5 } };
-    const sphere2: Hittable = .{ .sphere = .{ .center = @Vector(3, f32){ 0, -100.5, -1 }, .radius = 100 } };
+
+    const material_ground: Material = .{ .lambertian = .{ .albedo = @Vector(3, f32){ 0.8, 0.8, 0 } } };
+    const material_center: Material = .{ .lambertian = .{ .albedo = @Vector(3, f32){ 0.1, 0.2, 0.5 } } };
+    const material_left: Material = .{ .dielectric = .{ .refraction_index = 1.5 } };
+    const material_bubble: Material = .{ .dielectric = .{ .refraction_index = 1.0 / 1.5 } };
+    const material_right: Material = .{ .metal = .{ .albedo = @Vector(3, f32){ 0.8, 0.6, 0.2 }, .fuzz = 0.3 } };
+
+    const sphere1: Hittable = .{ .sphere = .{ .center = @Vector(3, f32){ 0, -100.5, -1 }, .radius = 100, .material = material_ground } };
+    const sphere2: Hittable = .{ .sphere = .{ .center = @Vector(3, f32){ 0, 0, -1.2 }, .radius = 0.5, .material = material_center } };
+    const sphere3: Hittable = .{ .sphere = .{ .center = @Vector(3, f32){ -1.0, 0, -1 }, .radius = 0.5, .material = material_left } };
+    const sphere3_bubble: Hittable = .{ .sphere = .{ .center = @Vector(3, f32){ -1.0, 0, -1 }, .radius = 0.4, .material = material_bubble } };
+    const sphere4: Hittable = .{ .sphere = .{ .center = @Vector(3, f32){ 1.0, 0, -1 }, .radius = 0.5, .material = material_right } };
     try world.append(allocator, sphere1);
     try world.append(allocator, sphere2);
+    try world.append(allocator, sphere3);
+    try world.append(allocator, sphere3_bubble);
+    try world.append(allocator, sphere4);
 
     const window: *c.SDL_Window = c.SDL_CreateWindow("Raytracer", resolutionW, resolutionH, 0) orelse {
         std.debug.print("SDL_CreateWindow failed: {s}\n", .{c.SDL_GetError()});
